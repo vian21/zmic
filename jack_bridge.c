@@ -36,6 +36,7 @@ typedef struct {
 } ringbuf_t;
 
 static ringbuf_t g_rb;
+static int g_rb_inited = 0;
 static atomic_int g_run = 1;
 static snd_pcm_t* g_pcm = NULL;
 static jack_client_t* g_client = NULL;
@@ -307,6 +308,7 @@ int bridge_to_jack(int card, int device) {
 
     // 3. Prepare ring buffer
     rb_init(&g_rb, g_channels);
+    g_rb_inited = 1;
 
     // 4. Register JACK ports
     g_port_l = jack_port_register(g_client, "in_l", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
@@ -365,7 +367,17 @@ int bridge_to_jack(int card, int device) {
 
 cleanup:
     if (g_client) {
+        // Deactivate process callback first so no more callbacks touch ports
         jack_deactivate(g_client);
+        // Unregister ports explicitly (some JACK implementations free lazily)
+        if (g_port_l) {
+            jack_port_unregister(g_client, g_port_l);
+            g_port_l = NULL;
+        }
+        if (g_port_r) {
+            jack_port_unregister(g_client, g_port_r);
+            g_port_r = NULL;
+        }
     }
     if (g_pcm) {
         snd_pcm_close(g_pcm);
@@ -375,7 +387,10 @@ cleanup:
         jack_client_close(g_client);
         g_client = NULL;
     }
-    rb_free(&g_rb);
+    if (g_rb_inited) {
+        rb_free(&g_rb);
+        g_rb_inited = 0;
+    }
     return 0;
 alsa_err:
     fprintf(stderr, "ALSA setup error: %s\n", snd_strerror(err));
@@ -384,6 +399,14 @@ alsa_err:
         g_pcm = NULL;
     }
     if (g_client) {
+        if (g_port_l) {
+            jack_port_unregister(g_client, g_port_l);
+            g_port_l = NULL;
+        }
+        if (g_port_r) {
+            jack_port_unregister(g_client, g_port_r);
+            g_port_r = NULL;
+        }
         jack_client_close(g_client);
         g_client = NULL;
     }
